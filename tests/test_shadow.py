@@ -35,11 +35,27 @@ def _available(name):
 
 HAS_SHADOW = _available("shadow")
 SHADOW_MODULES = (
-    "boot", "browser", "browser_downloads", "browser_features",
-    "browser_homepage", "browser_icons", "browser_page", "browser_ui",
-    "cli", "constants", "darkelf_context_menu", "darkelf_inspector",
-    "darkelf_pq", "filters", "interceptor", "miniai", "settings_dialog",
-    "settings_pages", "splash", "utils",
+    "browser",
+    "browser_downloads",
+    "browser_features",
+    "browser_homepage",
+    "browser_icons",
+    "browser_page",
+    "browser_ui",
+    "cli",
+    "constants",
+    "darkelf_context_menu",
+    "darkelf_inspector",
+    "darkelf_pq",
+    "filter_runtime",
+    "interceptor",
+    "miniai",
+    "settings_dialog",
+    "settings_pages",
+    "native_window",
+    "native_toolbar",
+    "script_runtime",
+    "utils",
 )
 
 
@@ -49,7 +65,8 @@ def shadow_module(monkeypatch, tmp_path):
         pytest.skip("Install/check out Darkelf Shadow to run Shadow tests")
     original_expanduser = os.path.expanduser
     monkeypatch.setattr(
-        os.path, "expanduser",
+        os.path,
+        "expanduser",
         lambda value: str(tmp_path) if value == "~" else original_expanduser(value),
     )
 
@@ -100,12 +117,16 @@ def test_youtube_locale_does_not_rewrite_lookalike_host(shadow_module):
 
 @pytest.fixture
 def filter_engine(shadow_module):
-    filters = shadow_module("filters")
+    import darkelf_native as native
+
+    runtime = shadow_module("filter_runtime")
 
     def build(text):
-        engine = filters.EasyListEngine()
-        engine._parse_texts([text])
-        engine._finalize()
+        engine = runtime.NativeFilterRuntime()
+        compiled = native.compile_filterlists([text])
+        engine._native_engine = native.NativeFilterEngine(compiled)
+        engine._native_cosmetic = native.CosmeticEngine(compiled)
+        engine.network_rules = range(len(engine._native_engine))
         return engine
 
     return build
@@ -130,9 +151,7 @@ def test_filter_matching_boundaries(rule, url, resource, expected, filter_engine
 
 
 def test_filter_exception_overrides_normal_rule(filter_engine):
-    engine = filter_engine(
-        "||ads.example.net^\n@@||ads.example.net^$image"
-    )
+    engine = filter_engine("||ads.example.net^\n@@||ads.example.net^$image")
     url = "https://ads.example.net/resource"
     assert engine.should_block(url, "https://news.example.com/", "image") is False
     assert engine.should_block(url, "https://news.example.com/", "script") is True
@@ -147,9 +166,10 @@ def test_filter_domain_option_limits_first_party(filter_engine):
 
 def test_filter_same_site_core_resources_remain_allowed(filter_engine):
     engine = filter_engine("||cdn.example.com^")
-    assert engine.should_block(
-        "https://cdn.example.com/app.js", "https://news.example.com/", "script"
-    ) is False
+    assert (
+        engine.should_block("https://cdn.example.com/app.js", "https://news.example.com/", "script")
+        is False
+    )
 
 
 @pytest.mark.parametrize(
@@ -163,10 +183,11 @@ def test_filter_same_site_core_resources_remain_allowed(filter_engine):
 )
 def test_unsupported_page_actions_do_not_become_network_blocks(unsupported, filter_engine):
     engine = filter_engine(unsupported)
-    assert engine.network_rules == []
-    assert engine.should_block(
-        "https://ads.example.net/a.js", "https://news.example.com/", "script"
-    ) is False
+    assert len(engine.network_rules) == 0
+    assert (
+        engine.should_block("https://ads.example.net/a.js", "https://news.example.com/", "script")
+        is False
+    )
 
 
 def test_cosmetic_rules_do_not_become_network_rules(filter_engine):
@@ -178,56 +199,71 @@ def test_cosmetic_rules_do_not_become_network_rules(filter_engine):
 
 def test_filter_diagnostic_resets_after_allowed_request(filter_engine):
     engine = filter_engine("||ads.example.net^")
-    assert engine.should_block(
-        "https://ads.example.net/a.js", "https://news.example.com/", "script"
-    ) is True
+    assert (
+        engine.should_block("https://ads.example.net/a.js", "https://news.example.com/", "script")
+        is True
+    )
     assert engine.last_matched_rule
-    assert engine.should_block(
-        "https://cdn.other.net/app.js", "https://news.example.com/", "script"
-    ) is False
+    assert (
+        engine.should_block("https://cdn.other.net/app.js", "https://news.example.com/", "script")
+        is False
+    )
     assert engine.last_matched_rule is None
 
 
-def test_compiled_merge_deduplicates_and_applies_badfilter(shadow_module, filter_engine):
-    filters = shadow_module("filters")
-    merged = filters.EasyListEngine._compile_darkelf_filter([
-        "||ads.example.net^\n||ads.example.net^\n||disabled.example.net^",
-        "||disabled.example.net^$badfilter",
-    ])
-    engine = filter_engine(merged)
-    assert [rule.raw for rule in engine.network_rules] == ["||ads.example.net^"]
+def test_compiled_merge_deduplicates_and_applies_badfilter():
+    import darkelf_native as native
 
-
-def test_merge_cache_reused_and_corruption_rebuilt(shadow_module, monkeypatch, tmp_path):
-    filters = shadow_module("filters")
-    compiled_path = tmp_path / "compiled.txt"
-    monkeypatch.setattr(filters, "EASYLIST_CACHE_DIR", str(tmp_path))
-    monkeypatch.setattr(filters, "DARKELF_COMPILED_FILTER", str(compiled_path))
-    monkeypatch.setattr(
-        filters.EasyListEngine, "fetch_lists", lambda self, urls: ["||ads.example.net^"]
+    merged = native.compile_filterlists(
+        [
+            "||ads.test^\n||ads.test^\n||disabled.test^",
+            "||disabled.test^$badfilter",
+        ]
     )
-    original_merge = filters.EasyListEngine._compile_darkelf_filter
-    calls = []
 
-    def merge(texts):
-        calls.append(1)
-        return original_merge(texts)
+    assert merged.count("||ads.test^") == 1
+    assert "disabled.test" not in merged
 
-    monkeypatch.setattr(filters.EasyListEngine, "_compile_darkelf_filter", staticmethod(merge))
+    engine = native.NativeFilterEngine(merged)
+
+    assert len(engine) == 1
+
+    assert engine.evaluate(
+        "https://ads.test/a.js",
+        "site.test",
+        "script",
+        True,
+    )[0]
+
+    assert not engine.evaluate(
+        "https://disabled.test/a.js",
+        "site.test",
+        "script",
+        True,
+    )[0]
+
+
+def test_merge_cache_reused_and_corruption_rebuilt(tmp_path):
+    import darkelf_native as native
+
+    path = tmp_path / "compiled.txt"
     urls = ["https://lists.example.net/test.txt"]
-    for _ in range(2):
-        engine = filters.EasyListEngine()
-        engine.load_and_build(urls)
-        assert engine.should_block(
-            "https://ads.example.net/a.js", "https://news.example.com/", "script"
-        ) is True
-    assert len(calls) == 1
-    with compiled_path.open("a", encoding="utf-8") as stream:
-        stream.write("\n||tampered.example.net^\n")
-    engine = filters.EasyListEngine()
-    engine.load_and_build(urls)
-    assert len(calls) == 2
-    assert not any("tampered.example.net" in rule.raw for rule in engine.network_rules)
+    texts = ["||ads.example.net^"]
+
+    compiled, hit = native.load_merged_cache(str(path), urls, texts)
+    assert not hit
+
+    assert native.load_merged_cache(str(path), urls, texts) == (compiled, True)
+
+    path.write_text(
+        path.read_text() + "\\n||tampered.example.net^\\n",
+        encoding="utf-8",
+    )
+
+    rebuilt, hit = native.load_merged_cache(str(path), urls, texts)
+    assert not hit
+    assert rebuilt == compiled
+    assert "tampered.example.net" not in rebuilt
 
 
 @pytest.fixture
@@ -270,7 +306,9 @@ def source_server(tmp_path):
     try:
         yield SimpleNamespace(
             base=f"http://127.0.0.1:{server.server_port}",
-            html=raw_html, secret=secret, requests=requests,
+            html=raw_html,
+            secret=secret,
+            requests=requests,
         )
     finally:
         server.shutdown()
@@ -380,7 +418,8 @@ def _render_source_probe():
 
             window.tabs.currentWidget().page().runJavaScript(
                 "JSON.stringify({text:document.querySelector('pre')?.textContent,"
-                "executed:window.DARKELF_TEST_EXECUTED===true})", received,
+                "executed:window.DARKELF_TEST_EXECUTED===true})",
+                received,
             )
             QTimer.singleShot(1000, loop.quit)
             loop.exec()
@@ -414,7 +453,12 @@ def test_view_source_large_literal_html_in_real_qt(tmp_path):
     script = "import runpy,sys; runpy.run_path(sys.argv[1])['_render_source_probe']()"
     result = subprocess.run(
         [sys.executable, "-c", script, str(Path(__file__).resolve())],
-        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=40, check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=40,
+        check=False,
     )
     diagnostic = (result.stdout + result.stderr)[-5000:]
     assert result.returncode == 0, diagnostic

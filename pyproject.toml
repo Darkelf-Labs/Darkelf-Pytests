@@ -1,6 +1,6 @@
  [project]
  name = "darkelf-pytests"
- version = "1.0.0"
+ version = "2.0.0"
  description = "Central pytest suite for the Darkelf Labs ecosystem."
  readme = "README.md"
  requires-python = ">=3.11"
@@ -27,12 +27,14 @@
      "Programming Language :: Python :: 3",
      "Programming Language :: Python :: 3.11",
      "Programming Language :: Python :: 3.12",
+     "Programming Language :: Python :: 3.14",
      "Topic :: Software Development :: Testing",
      "Topic :: Security",
  ]
 
  dependencies = [
      "pytest>=8.3",
+     "packaging>=24.0",
      "pytest-cov>=6.0",
      "coverage>=7.8",
  ]
@@ -63,6 +65,12 @@
      "--tb=short",
  ]
  markers = [
+     "native: Native backend tests",
+     "rust: Rust integration tests",
+     "cpp: C++ bridge integration tests",
+     "qt: Qt runtime tests",
+     "security: Security regression tests",
+     "performance: Performance regression tests",
      "cocoa: Darkelf Cocoa tests",
      "shadow: Darkelf Shadow tests",
      "secureaudit: Darkelf SecureAudit tests",

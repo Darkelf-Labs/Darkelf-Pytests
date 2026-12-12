@@ -1,0 +1,134 @@
+name: Shadow Native Integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  shadow-native:
+    name: Shadow • Python 3.14 • macOS ARM64
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Pytests
+        uses: actions/checkout@v5
+
+      - name: Checkout Shadow CE
+        uses: actions/checkout@v5
+        with:
+          repository: Darkelf-Labs/Darkelf-Shadow-CE
+          path: external/Darkelf-Shadow-CE
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Verify architecture
+        run: |
+          python -c "import platform; assert platform.machine() == 'arm64'"
+
+      - name: Setup Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustup target add aarch64-apple-darwin
+
+      - name: Install testing tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+          python -m pip install maturin ruff bandit twine
+
+      - name: Validate Rust source
+        working-directory: external/Darkelf-Shadow-CE/darkelf-native
+        run: |
+          cargo fmt --all -- --check
+          cargo check --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Audit Rust dependencies
+        working-directory: external/Darkelf-Shadow-CE/darkelf-native
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+      - name: Build native wheel
+        working-directory: external/Darkelf-Shadow-CE/darkelf-native
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          maturin build --release --locked \
+            --interpreter python \
+            --target aarch64-apple-darwin \
+            --out wheelhouse
+
+          python -m twine check wheelhouse/*.whl
+          python -m pip install wheelhouse/*.whl
+
+      - name: Install Shadow
+        run: |
+          python -m pip install -e external/Darkelf-Shadow-CE
+          python -m pip check
+
+      - name: Verify mandatory native backend
+        run: |
+          python - <<'PY'
+          import tomllib
+          import darkelf_native
+          from pathlib import Path
+          from importlib.metadata import version
+
+          root = Path("external/Darkelf-Shadow-CE")
+          native = tomllib.loads(
+              (root / "darkelf-native/pyproject.toml").read_text()
+          )["project"]["version"]
+
+          browser = tomllib.loads(
+              (root / "pyproject.toml").read_text()
+          )["project"]["version"]
+
+          assert version("darkelf-native") == native
+          assert version("darkelf-shadow") == browser
+          assert darkelf_native.browser_backend_info() == (
+              native, 1, False
+          )
+          PY
+
+      - name: Run upstream native smoke tests
+        run: |
+          cp external/Darkelf-Shadow-CE/darkelf-native/smoke_test.py \
+            "$RUNNER_TEMP/darkelf_smoke_test.py"
+
+          cd "$RUNNER_TEMP"
+          python darkelf_smoke_test.py
+          python -O darkelf_smoke_test.py
+
+      - name: Run Shadow integration tests
+        run: |
+          pytest -m shadow \
+            --cov=shadow \
+            --cov-report=term-missing \
+            --cov-report=xml:shadow-coverage.xml \
+            --junitxml=shadow-results.xml
+
+      - name: Upload Shadow reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shadow-native-test-results
+          path: |
+            shadow-coverage.xml
+            shadow-results.xml
+          if-no-files-found: warn

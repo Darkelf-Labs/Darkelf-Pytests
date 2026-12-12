@@ -127,8 +127,6 @@ jobs:
       - name: Install Dependency Guardian
         run: pip install -e external/Darkelf-Dependency-Guardian
 
-      - name: Install Shadow CE
-        run: pip install -e external/Darkelf-Shadow-CE
 
       - name: Install CLI Browser
         run: pip install -e external/Darkelf-CLI-Browser
@@ -164,11 +162,11 @@ jobs:
 
       - name: Ruff Format
         run: |
-          ruff format .
-          ruff format external/Darkelf-Webkit-Audit
-          ruff format external/Darkelf-Dependency-Guardian
-          ruff format external/Darkelf-Shadow-CE
-          ruff format external/Darkelf-CLI-Browser
+          ruff format --check .
+          ruff format --check external/Darkelf-Webkit-Audit
+          ruff format --check external/Darkelf-Dependency-Guardian
+          ruff format --check external/Darkelf-Shadow-CE
+          ruff format --check external/Darkelf-CLI-Browser
 
       ####################################################################
       # Bandit
@@ -189,12 +187,11 @@ jobs:
       - name: Run Pytest
         shell: bash
         run: |
-          pytest \
+          pytest -m "not shadow" \
             --capture=sys \
             --cov=tests \
             --cov=external/Darkelf-Webkit-Audit/darkelf_secureaudit \
             --cov=external/Darkelf-Dependency-Guardian/core \
-            --cov=external/Darkelf-Shadow-CE/shadow \
             --cov=external/Darkelf-CLI-Browser/darkelf_cli \
             --cov-report=term-missing \
             --cov-report=xml
