@@ -52,8 +52,8 @@ SHADOW_MODULES = (
     "miniai",
     "settings_dialog",
     "settings_pages",
-    "native_window",
-    "native_toolbar",
+    "native_qt:configure_window",
+    "native_qt:configure_toolbar",
     "script_runtime",
     "utils",
 )
@@ -82,8 +82,11 @@ def shadow_module(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("name", SHADOW_MODULES)
 def test_shadow_modules_import(name, shadow_module):
-    module = shadow_module(name)
+    module_name, _, symbol = name.partition(":")
+    module = shadow_module(module_name)
     assert Path(module.__file__).is_file()
+    if symbol:
+        assert callable(getattr(module, symbol))
 
 
 def test_shadow_package_import():

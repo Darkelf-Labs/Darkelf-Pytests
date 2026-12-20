@@ -1,52 +1,56 @@
-"""Qt C++ bridge integration and fallback regression tests."""
+"""Mandatory unified Qt C++ bridge regression tests."""
 
 from __future__ import annotations
 
-import os
-import platform
 from pathlib import Path
 
 import pytest
 
-pytestmark = [pytest.mark.shadow, pytest.mark.cpp, pytest.mark.qt]
+pytestmark = [
+    pytest.mark.shadow,
+    pytest.mark.cpp,
+    pytest.mark.qt,
+]
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def qt_app():
-    widgets = pytest.importorskip("PySide6.QtWidgets")
-    return widgets.QApplication.instance() or widgets.QApplication(["darkelf-bridge-tests"])
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication(["darkelf-bridge-tests"])
 
 
-def test_window_fallback(qt_app, monkeypatch):
-    pytest.importorskip("shadow")
-
+def test_window_configuration(qt_app):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QMainWindow
-    from shadow.native_window import configure_window
-
-    monkeypatch.setenv("DARKELF_DISABLE_QT_WINDOW_BRIDGE", "1")
+    from shadow.native_qt import configure_window
 
     window = QMainWindow()
     try:
-        assert configure_window(window) is False
+        window.setWindowTitle("Before configuration")
+
+        assert configure_window(window) is True
         assert window.minimumWidth() == 650
         assert window.minimumHeight() == 440
+        assert window.width() == 1200
+        assert window.height() == 800
+        assert window.windowTitle() == ""
         assert window.windowFlags() & Qt.FramelessWindowHint
     finally:
         window.close()
 
 
-def test_toolbar_fallback(qt_app, monkeypatch):
-    pytest.importorskip("shadow")
-
+def test_toolbar_configuration(qt_app):
+    from PySide6.QtCore import QSize
     from PySide6.QtWidgets import QToolBar
-    from shadow.native_toolbar import configure_toolbar
-
-    monkeypatch.setenv("DARKELF_DISABLE_QT_TOOLBAR_BRIDGE", "1")
+    from shadow.native_qt import configure_toolbar
 
     toolbar = QToolBar()
     try:
-        configure_toolbar(toolbar)
+        toolbar.setMovable(True)
+        toolbar.setIconSize(QSize(16, 16))
+
+        assert configure_toolbar(toolbar) is True
         assert not toolbar.isMovable()
         assert toolbar.iconSize().width() == 24
         assert toolbar.iconSize().height() == 24
@@ -54,52 +58,101 @@ def test_toolbar_fallback(qt_app, monkeypatch):
         toolbar.close()
 
 
-def test_native_window_bridge(qt_app, monkeypatch):
-    if os.environ.get("DARKELF_REQUIRE_CPP") != "1":
-        pytest.skip("Production C++ bridge test not requested")
+def test_native_window_bridge(qt_app):
+    from darkelf_qt import library_path
+    from PySide6.QtCore import qVersion
+    from shadow import native_qt
 
-    assert platform.system() == "Darwin"
-    assert platform.machine() == "arm64"
-
-    from PySide6.QtWidgets import QMainWindow
-    from shadow import native_window
-
-    monkeypatch.delenv("DARKELF_DISABLE_QT_WINDOW_BRIDGE", raising=False)
-
-    library = Path(native_window.__file__).parent / "_native" / "libdarkelf_qt_window_bridge.dylib"
+    bridge = native_qt._bridge()
+    library = Path(bridge._name)
 
     assert library.is_file()
+    assert library.name == Path(library_path()).name
+    assert bridge is native_qt._bridge()
+    assert bridge.darkelf_qt_build_version().decode() == qVersion()
 
-    window = QMainWindow()
-    try:
-        assert native_window.configure_window(window) is True
-    finally:
-        window.close()
+    assert callable(bridge.darkelf_qt_window_configure)
+    assert callable(bridge.darkelf_qt_toolbar_configure)
 
 
-def test_native_toolbar_bridge(qt_app, monkeypatch, capsys):
-    if os.environ.get("DARKELF_REQUIRE_CPP") != "1":
-        pytest.skip("Production C++ bridge test not requested")
-
-    assert platform.system() == "Darwin"
-    assert platform.machine() == "arm64"
-
-    from PySide6.QtWidgets import QToolBar
-    from shadow import native_toolbar
-
-    monkeypatch.delenv("DARKELF_DISABLE_QT_TOOLBAR_BRIDGE", raising=False)
-
-    library = (
-        Path(native_toolbar.__file__).parent / "_native" / "libdarkelf_qt_toolbar_bridge.dylib"
-    )
-
-    assert library.is_file()
+def test_native_toolbar_bridge(qt_app, capsys):
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QToolBar, QToolButton
+    from shadow.native_qt import configure_toolbar_buttons
 
     toolbar = QToolBar()
-    try:
-        native_toolbar.configure_toolbar(toolbar)
 
-        assert "Native C++ toolbar configured" in capsys.readouterr().out
+    try:
+        actions = [QAction(name, toolbar) for name in ("Back", "Forward", "Reload")]
+
+        for action in actions:
+            toolbar.addAction(action)
+
+        bookmark = QToolButton()
+        toolbar.addWidget(bookmark)
+
+        assert configure_toolbar_buttons(toolbar, bookmark, actions) is True
+
         assert not toolbar.isMovable()
+        assert toolbar.iconSize().width() == 24
+        assert toolbar.iconSize().height() == 24
+        assert toolbar.property("darkelfPhase1Applied") is True
+
+        buttons = [toolbar.widgetForAction(action) for action in actions]
+
+        assert all(button.autoRaise() for button in buttons)
+
+        styles = ["".join(button.styleSheet().split()) for button in [bookmark, *buttons]]
+
+        assert len(set(styles)) == 1
+        assert all("border-radius:10px" in style for style in styles)
+
+        assert "Native C++ toolbar buttons styled" in capsys.readouterr().out
+
     finally:
         toolbar.close()
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["window", "toolbar"],
+)
+@pytest.mark.parametrize(
+    "failure",
+    ["native_error", "bridge_unavailable"],
+)
+def test_native_bridge_failure(qt_app, monkeypatch, target, failure):
+    from PySide6.QtWidgets import QMainWindow, QToolBar
+    from shadow import native_qt
+
+    if target == "window":
+        widget = QMainWindow()
+        configure = native_qt.configure_window
+    else:
+        widget = QToolBar()
+        configure = native_qt.configure_toolbar
+
+    try:
+        if failure == "native_error":
+            monkeypatch.setattr(
+                native_qt,
+                "_fn",
+                lambda *_args: lambda *_values: 0,
+            )
+            expected = f"Native {target} failed"
+        else:
+
+            def unavailable():
+                raise RuntimeError("Native bridge unavailable")
+
+            monkeypatch.setattr(
+                native_qt,
+                "_bridge",
+                unavailable,
+            )
+            expected = "Native bridge unavailable"
+
+        with pytest.raises(RuntimeError, match=expected):
+            configure(widget)
+    finally:
+        widget.close()
