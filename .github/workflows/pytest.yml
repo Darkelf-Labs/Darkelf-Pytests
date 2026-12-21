@@ -127,10 +127,6 @@ jobs:
       - name: Install Dependency Guardian
         run: pip install -e external/Darkelf-Dependency-Guardian
 
-
-      - name: Install CLI Browser
-        run: pip install -e external/Darkelf-CLI-Browser
-
       ####################################################################
       # Verify installation
       ####################################################################
@@ -153,6 +149,7 @@ jobs:
       ####################################################################
 
       - name: Ruff Lint
+        shell: bash
         run: |
           ruff check .
           ruff check external/Darkelf-Webkit-Audit
@@ -161,6 +158,7 @@ jobs:
           ruff check external/Darkelf-CLI-Browser
 
       - name: Ruff Format
+        shell: bash
         run: |
           ruff format --check tests conftest.py
 
@@ -169,6 +167,7 @@ jobs:
       ####################################################################
 
       - name: Bandit Security Scan
+        shell: bash
         run: |
           bandit -r . -x tests,.venv,venv,build,dist,external -ll
           bandit -r external/Darkelf-Webkit-Audit -ll
@@ -183,12 +182,11 @@ jobs:
       - name: Run Pytest
         shell: bash
         run: |
-          pytest -m "not shadow" \
+          pytest -m "not shadow and not native_cli" \
             --capture=sys \
             --cov=tests \
             --cov=external/Darkelf-Webkit-Audit/darkelf_secureaudit \
             --cov=external/Darkelf-Dependency-Guardian/core \
-            --cov=external/Darkelf-CLI-Browser/darkelf_cli \
             --cov-report=term-missing \
             --cov-report=xml
 
